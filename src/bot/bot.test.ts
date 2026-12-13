@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { CAPTION_LIMIT, CB, EDITIONS_LIMIT, TEXTS } from '../constants/index.ts';
+
+// Configure SQLite before importing the bot, which opens the database on load.
+process.env.DB_PATH = ':memory:';
+process.env.BOT_TOKEN = 'test';
+const { addWatch, closeDb, getUser, setUserField } = await import('../db/index.ts');
+const { createBot, gameCardText } = await import('./index.ts');
+const { checkWatches } = await import('./watch.ts');
+const { config } = await import('../config/index.ts');
+after(closeDb);
+
+const bot = createBot();
+const replies: { text?: string; caption?: string; chat_id?: number; results?: unknown }[] = [];
+bot.api.config.use(async (_, _method, payload) => {
+  replies.push(payload as typeof replies[number]);
+  return { ok: true, result: { username: 'test_bot' } as never };
+});
+await bot.init();
+
+function setup(id: number) {
+  getUser(id);
+  setUserField(id, 'region', 'kz');
+  setUserField(id, 'currency', 'RUB');
+  setUserField(id, 'fee_percent', 5);
+}
+
+function message(id: number, text: string) {
+  const from = { id, is_bot: false, first_name: 'Test' };
+  const chat = { id, type: 'private' as const, first_name: 'Test' };
+  const length = text.split(' ')[0]!.length;
+  const entities = text.startsWith('/') ? [{ type: 'bot_command' as const, offset: 0, length }] : [];
+  return { from, chat, text, entities, message_id: 1, date: 1 };
+}
+
+async function send(id: number, text: string) {
+  replies.length = 0;
+  await bot.handleUpdate({ update_id: 1, message: message(id, text) });
+  const reply = replies.at(-1)!;
+  return (reply.text ?? reply.caption ?? '').replaceAll('\u00a0', ' ');
+}
+
+test('wallet balance follows the Steam currency and rejects invalid updates', async () => {
+  assert.equal(await send(1, '/balance 100'), TEXTS.chooseRegion);
+  setup(1);
+  assert.match(await send(1, '/balance'), /0 ₸/);
+  assert.match(await send(1, '/balance 2 000,50'), /2 000,5 ₸/);
+  assert.match(await send(1, '/balance -5'), /KZT/);
+  assert.match(await send(1, '/settings'), /2 000,5 ₸/);
+  setUserField(1, 'currency', 'EUR');
+  assert.match(await send(1, '/balance'), /2 000,5 ₸/);
+  setUserField(1, 'region', 'tr');
+  assert.match(await send(1, '/balance'), /0 \$/);
+  await send(1, '/balance 5');
+  setUserField(1, 'region', 'us');
+  assert.match(await send(1, '/balance'), /5 \$/);
+  setUserField(1, 'region', 'kz');
+  assert.match(await send(1, '/balance'), /2 000,5 ₸/);
+  assert.match(await send(1, '/balance 0'), /0 ₸/);
+});
+
+const game = {
+  name: 'Test Game', header_image: 'image', is_free: false,
+  price_overview: { currency: 'KZT', final: 500_000, final_formatted: '5 000 ₸', discount_percent: 20 },
+  package_groups: [{ subs: [
+    { option_text: 'Standard', price_in_cents_with_discount: 500_000 },
+    { option_text: 'Deluxe', price_in_cents_with_discount: 700_000 },
+  ] }],
+};
+
+function mockSteam(input: string | URL | Request) {
+  const url = new URL(String(input));
+  if (url.pathname.endsWith('kzt.json')) return Response.json({ kzt: { rub: 0.2 } });
+  if (url.href.startsWith(config.urls.steamSearch)) {
+    const item = { id: 10, name: game.name, tiny_image: 'image', price: { final: 500_000, initial: 625_000, currency: 'KZT' } };
+    const items = url.searchParams.get('term') === 'many' ? [item, { ...item, id: 11 }] : [item];
+    return Response.json({ items });
+  }
+  assert.ok(url.href.startsWith(config.urls.steamAppDetails));
+  return Response.json({
+    10: { success: true, data: game },
+    11: { success: true, data: { name: 'Free', header_image: 'image', is_free: true } },
+    12: { success: true, data: {
+      name: 'Soon', header_image: 'image', is_free: false, release_date: { coming_soon: true, date: '2030' },
+    } },
+    13: { success: false },
+  });
+}
+
+async function selectGame(id: number, appId: number) {
+  const msg = message(id, 'many');
+  await bot.handleUpdate({
+    update_id: 2,
+    callback_query: { id: '1', from: msg.from, chat_instance: '1', message: msg, data: CB.game + appId },
+  });
+  return replies.at(-1)!;
+}
+
+test('private cards use the same balance independently for every edition', async (t) => {
+  t.mock.method(globalThis, 'fetch', mockSteam);
+  setup(2);
+  await send(2, '/balance 2000');
+  const card = await send(2, game.name);
+  assert.match(card, /5 000 ₸ \(−20%\)\n≈ 1 000 ₽ по курсу/);
+  assert.match(card, /баланса и комиссии 5%: 630 ₽/);
+  assert.match(card, /Deluxe — 7 000 ₸ → 1 400 ₽ → 1 050 ₽/);
+  assert.equal(await send(2, 'many'), TEXTS.pickGame);
+  assert.equal((await selectGame(2, 10)).caption?.replaceAll('\u00a0', ' '), card);
+  assert.match((await selectGame(2, 11)).caption!, /бесплатно/);
+  assert.match((await selectGame(2, 12)).caption!, /2030/);
+  assert.equal((await selectGame(2, 13)).text, TEXTS.unavailable);
+  assert.match(await send(2, '/balance'), /2 000 ₸/);
+});
+
+test('long edition names leave room for all prices, the link and the alert', async () => {
+  const name = 'Long name '.repeat(50);
+  const link = config.urls.steamApp + '10/';
+  const card = await gameCardText({
+    id: 10, name, developers: name, link, image: '', isFree: false, releaseDate: null,
+    price: { currency: 'KZT', amount: 5000, formatted: '5 000 ₸', discount: 20 },
+    editions: Array.from({ length: EDITIONS_LIMIT }, () => ({ name, amount: 5000 })),
+  }, { telegram_id: 3, currency: 'KZT', fee_percent: 5 });
+  assert.ok(`${TEXTS.discountAlert}\n${card}`.length <= CAPTION_LIMIT);
+  assert.equal(card.split('• ').length - 1, EDITIONS_LIMIT);
+  assert.ok(card.endsWith(link));
+});
+
+test('discount alerts use each subscriber’s current balance', async (t) => {
+  t.mock.method(globalThis, 'fetch', mockSteam);
+  for (const id of [4, 5]) {
+    setup(id);
+    addWatch(id, 10, game.name, 0);
+  }
+  await send(4, '/balance 2000');
+  await send(5, '/balance 5000');
+  replies.length = 0;
+  await checkWatches(bot.api);
+  assert.equal(replies.length, 2);
+  assert.match(replies.find((r) => r.chat_id === 4)!.caption!, /5%: 630 ₽/);
+  assert.match(replies.find((r) => r.chat_id === 5)!.caption!, /5%: 0 ₽/);
+});
+
+test('inline results and plain number conversions ignore the wallet', async (t) => {
+  t.mock.method(globalThis, 'fetch', mockSteam);
+  setup(6);
+  async function inline() {
+    const from = message(6, '').from;
+    await bot.handleUpdate({ update_id: 3, inline_query: { id: '1', from, query: game.name, offset: '' } });
+    return replies.at(-1)!.results;
+  }
+  const conversion = await send(6, '5000');
+  const results = await inline();
+  assert.match(conversion, /1 050 ₽/);
+  assert.match(JSON.stringify(results), /1\s050 ₽/);
+  await send(6, '/balance 2000');
+  assert.equal(await send(6, '5000'), conversion);
+  assert.deepEqual(await inline(), results);
+});

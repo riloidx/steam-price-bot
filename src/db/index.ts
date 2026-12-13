@@ -24,6 +24,12 @@ db.exec(`
     fee_set     INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS balances (
+    telegram_id  INTEGER NOT NULL REFERENCES users (telegram_id),
+    currency     TEXT    NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    PRIMARY KEY (telegram_id, currency)
+  );
   CREATE TABLE IF NOT EXISTS watches (
     telegram_id   INTEGER NOT NULL REFERENCES users (telegram_id),
     app_id        INTEGER NOT NULL,
@@ -54,6 +60,22 @@ export function setUserField(
   value: string | number,
 ): void {
   updateStmts[field].run(value, telegramId);
+}
+
+const balanceStmts = {
+  select: db.prepare('SELECT amount_cents FROM balances WHERE telegram_id = ? AND currency = ?'),
+  upsert: db.prepare(`
+    INSERT INTO balances (telegram_id, currency, amount_cents) VALUES (?, ?, ?)
+    ON CONFLICT (telegram_id, currency) DO UPDATE SET amount_cents = excluded.amount_cents
+  `),
+};
+
+export function getBalanceCents(telegramId: number, currency: string): number {
+  return Number(balanceStmts.select.get(telegramId, currency)?.amount_cents ?? 0);
+}
+
+export function setBalanceCents(telegramId: number, currency: string, amountCents: number): void {
+  balanceStmts.upsert.run(telegramId, currency, amountCents);
 }
 
 export interface Watch {

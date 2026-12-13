@@ -7,9 +7,11 @@ export async function getJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function convert(amount: number, rate: number, feePercent: number) {
+export function convert(amount: number, rate: number, feePercent: number, balanceCents = 0) {
   const converted = amount * rate;
-  return { converted, toPay: converted * (1 + feePercent / 100) };
+  // Only game prices use a wallet balance. Keep arbitrary converter inputs unrounded.
+  const missing = balanceCents ? Math.max(0, Math.round(amount * 100) - balanceCents) / 100 : amount;
+  return { converted, toPay: missing * rate * (1 + feePercent / 100) };
 }
 
 export function formatMoney(amount: number, currency: string): string {
@@ -29,6 +31,14 @@ export function parseAmount(text: string): number | null {
   const normalized = text.replace(/\s/g, '').replace(',', '.');
   if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
   return Number(normalized);
+}
+
+// Parse cents directly so extra decimals are never silently rounded.
+export function parseBalanceCents(text: string): number | null {
+  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(text.replace(/\s/g, ''));
+  if (!match) return null;
+  const cents = Number(match[1] + (match[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
 }
 
 // Steam edition label "Name - <span ...>old</span> new" → "Name".

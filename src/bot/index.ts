@@ -1,6 +1,8 @@
 import { Bot, type Context, InlineKeyboard, InlineQueryResultBuilder } from 'grammy';
 import { config } from '../config/index.ts';
 import {
+  CAPTION_LIMIT,
+  CARD_NAME_LIMIT,
   CB,
   EDITIONS_LIMIT,
   INLINE_CACHE_SECONDS,
@@ -14,20 +16,22 @@ import {
 } from '../constants/index.ts';
 import {
   addWatch,
+  getBalanceCents,
   getUser,
   isWatching,
   listWatches,
   removeWatch,
+  setBalanceCents,
   setUserField,
   type User,
 } from '../db/index.ts';
 import { getRate } from '../rates/index.ts';
 import { type GameDetails, getGameDetails, searchGames } from '../steam/index.ts';
-import { convert, formatMoney, parseAmount, switchLayout } from '../utils/index.ts';
+import { convert, formatMoney, parseAmount, parseBalanceCents, switchLayout } from '../utils/index.ts';
 
 type ReadyUser = User & { region: RegionCode; currency: string };
-// What price lines need from a user; also satisfied by watch rows.
-export type PriceSettings = Pick<ReadyUser, 'currency' | 'fee_percent'>;
+// Both private search results and discount alerts identify the wallet owner.
+export type PriceSettings = Pick<ReadyUser, 'telegram_id' | 'currency' | 'fee_percent'>;
 
 function grid(buttons: [label: string, data: string][]): InlineKeyboard {
   const kb = new InlineKeyboard();
@@ -71,10 +75,18 @@ async function saveSetting(ctx: Context, apply: () => void, confirmation: string
   if ((await ensureSetup(ctx, getUser(id))) && !wasReady) await ctx.reply(TEXTS.ready);
 }
 
+function balanceText(user: User): string {
+  if (!user.region) return `${TEXTS.balance}: —`;
+  const currency = REGIONS[user.region].currency;
+  const amount = getBalanceCents(user.telegram_id, currency) / 100;
+  return `${TEXTS.balance}: ${formatMoney(amount, currency)}`;
+}
+
 function settingsText(user: User): string {
   const region = user.region ? REGIONS[user.region].name : '—';
   return [
     `Регион Steam: ${region} — /region`,
+    `${balanceText(user)} — /balance`,
     `Валюта пополнения: ${user.currency ?? '—'} — /currency`,
     `Комиссия: ${user.fee_percent}% — /fee`,
   ].join('\n');
@@ -87,32 +99,48 @@ async function sendConversion(ctx: Context, user: ReadyUser, amount: number) {
   await ctx.reply(
     [
       `${formatMoney(amount, steamCurrency)} в Steam ≈ ${formatMoney(converted, user.currency)}`,
-      `💳 К оплате с комиссией ${user.fee_percent}%: ${formatMoney(toPay, user.currency)}`,
+      `${TEXTS.payment(user.fee_percent)}: ${formatMoney(toPay, user.currency)}`,
       `Курс: 1 ${steamCurrency} = ${rate.toFixed(4)} ${user.currency}`,
     ].join('\n'),
   );
 }
 
-async function priceLines(amount: number, currency: string, user: PriceSettings): Promise<string[]> {
-  const rate = await getRate(currency, user.currency);
-  const { converted, toPay } = convert(amount, rate, user.fee_percent);
+function priceLines(amount: number, rate: number, user: PriceSettings, balanceCents = 0): string[] {
+  const { converted, toPay } = convert(amount, rate, user.fee_percent, balanceCents);
   return [
     `≈ ${formatMoney(converted, user.currency)} по курсу`,
-    `💳 К оплате с комиссией ${user.fee_percent}%: ${formatMoney(toPay, user.currency)}`,
+    `${TEXTS.payment(user.fee_percent, balanceCents > 0)}: ${formatMoney(toPay, user.currency)}`,
   ];
 }
 
+function shorten(text: string, limit = CARD_NAME_LIMIT): string {
+  if (text.length <= limit) return text;
+  return text.slice(0, Math.max(0, limit - 1)).replace(/[\uD800-\uDBFF]$/, '') + '…';
+}
+
 export async function gameCardText(game: GameDetails, user: PriceSettings): Promise<string> {
-  const lines = [`🎮 ${game.name}`, `Разработчик: ${game.developers}`];
+  const lines = [`🎮 ${shorten(game.name)}`, `Разработчик: ${shorten(game.developers)}`];
   if (game.price) {
     const { currency, amount, formatted, discount } = game.price;
-    lines.push(`Цена в Steam: ${formatted}${discount ? ` (−${discount}%)` : ''}`, ...(await priceLines(amount, currency, user)));
+    const rate = await getRate(currency, user.currency);
+    const balanceCents = getBalanceCents(user.telegram_id, currency);
+    lines.push(`Цена в Steam: ${formatted}${discount ? ` (−${discount}%)` : ''}`);
+    lines.push(...priceLines(amount, rate, user, balanceCents));
     if (game.editions.length > 1) {
-      const rate = await getRate(currency, user.currency);
-      lines.push('', `Издания (к оплате с комиссией ${user.fee_percent}%):`);
-      for (const e of game.editions.slice(0, EDITIONS_LIMIT)) {
-        const pay = convert(e.amount, rate, user.fee_percent).toPay;
-        lines.push(`• ${e.name} — ${formatMoney(e.amount, currency)} → ${formatMoney(pay, user.currency)}`);
+      lines.push('', TEXTS.editions);
+      const editions = game.editions.slice(0, EDITIONS_LIMIT);
+      // Reserve the alert header and link before sharing the remaining space between editions.
+      const fixed = [TEXTS.discountAlert, ...lines, '', game.link].join('\n').length;
+      const width = Math.floor((CAPTION_LIMIT - fixed) / editions.length);
+      for (const e of editions) {
+        const { converted, toPay } = convert(e.amount, rate, user.fee_percent, balanceCents);
+        const prices = [
+          formatMoney(e.amount, currency),
+          formatMoney(converted, user.currency),
+          formatMoney(toPay, user.currency),
+        ].join(' → ');
+        const name = shorten(e.name, width - prices.length - '\n•  — '.length);
+        lines.push(`• ${name} — ${prices}`);
       }
     }
   } else if (game.releaseDate) {
@@ -158,6 +186,19 @@ export function createBot(): Bot {
   bot.command('settings', (ctx) => ctx.reply(settingsText(getUser(ctx.from!.id))));
   bot.command('region', (ctx) => ctx.reply(TEXTS.chooseRegion, { reply_markup: regionKeyboard() }));
   bot.command('currency', (ctx) => ctx.reply(TEXTS.chooseCurrency, { reply_markup: currencyKeyboard() }));
+
+  bot.command('balance', async (ctx) => {
+    const user = getUser(ctx.from!.id);
+    if (!(await ensureSetup(ctx, user))) return;
+    const currency = REGIONS[user.region!].currency;
+    const usage = TEXTS.balanceUsage(currency);
+    if (!ctx.match) return ctx.reply(`${balanceText(user)}\n${usage}`);
+
+    const cents = parseBalanceCents(ctx.match);
+    if (cents === null) return ctx.reply(`${TEXTS.invalidBalance}\n${usage}`);
+    setBalanceCents(user.telegram_id, currency, cents);
+    await ctx.reply(`✅ ${balanceText(user)}`);
+  });
 
   bot.command('watchlist', (ctx) => {
     const { text, reply_markup } = watchlistMessage(ctx.from!.id);
@@ -248,7 +289,7 @@ export function createBot(): Bot {
         if (g.price) {
           const { currency, amount, initial } = g.price;
           const discount = initial > amount ? Math.round((1 - amount / initial) * 100) : 0;
-          const pay = await priceLines(amount, currency, user);
+          const pay = priceLines(amount, await getRate(currency, user.currency), user);
           lines.push(`Цена в Steam: ${formatMoney(amount, currency)}${discount ? ` (−${discount}%)` : ''}`, ...pay);
           description = pay[1]!;
         } else {

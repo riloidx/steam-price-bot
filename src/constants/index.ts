@@ -25,7 +25,8 @@ export const FEE_PRESETS = [0, 3, 5, 10, 15] as const;
 export const MAX_FEE_PERCENT = 99;
 
 export const SEARCH_LIMIT = 5;
-// Keeps the game card under Telegram's 1024-char caption limit.
+export const CAPTION_LIMIT = 1024;
+export const CARD_NAME_LIMIT = 128;
 export const EDITIONS_LIMIT = 6;
 export const STEAM_LANGUAGE = 'russian';
 export const FETCH_TIMEOUT_MS = 10_000;
@@ -56,6 +57,13 @@ export const TEXTS = {
   chooseCurrency: 'В какой валюте ты пополняешь Steam?',
   chooseFee: 'Какая комиссия у твоего способа пополнения? Своё значение: /fee 7.5',
   ready: 'Готово! Пришли название игры или сумму в валюте Steam (например 5000).',
+  balance: 'Баланс Steam',
+  balanceUsage: (currency: string) =>
+    `Введи сумму в ${currency} с точностью до двух знаков после запятой.\nУстановить — /balance 2000,50\nСбросить — /balance 0`,
+  invalidBalance: 'Не удалось сохранить баланс. Введи сумму от нуля.',
+  payment: (fee: number, withBalance = false) =>
+    `💳 К оплате ${withBalance ? 'с учётом баланса и комиссии' : 'с комиссией'} ${fee}%`,
+  editions: 'Издания (Steam → по курсу → к оплате):',
   feeUsage: `Укажи комиссию числом от 0 до ${MAX_FEE_PERCENT}, например: /fee 7.5`,
   notFound: 'Не нашёл. Попробуй официальное название или его начало (например «hollow kn»).',
   pickGame: 'Нашёл несколько вариантов:',
@@ -79,6 +87,7 @@ export const COMMANDS = [
   { command: 'settings', description: 'Мои настройки' },
   { command: 'region', description: 'Регион Steam' },
   { command: 'currency', description: 'Валюта пополнения' },
+  { command: 'balance', description: 'Посмотреть или изменить баланс Steam' },
   { command: 'fee', description: 'Комиссия пополнения, %' },
   { command: 'watchlist', description: 'Слежу за скидками' },
 ];
