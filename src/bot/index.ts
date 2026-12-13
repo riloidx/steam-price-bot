@@ -152,29 +152,12 @@ export async function gameCardText(game: GameDetails, user: PriceSettings): Prom
   return lines.join('\n');
 }
 
-async function prepareGameCard(user: ReadyUser, appId: number) {
+async function sendGameCard(ctx: Context, user: ReadyUser, appId: number) {
   const game = await getGameDetails(appId, user.region);
-  if (!game) return null;
+  if (!game) return ctx.reply(TEXTS.unavailable);
   // Only priced games can go on sale.
   const reply_markup = game.price ? watchKeyboard(appId, isWatching(user.telegram_id, appId)) : undefined;
-  return { image: game.image, caption: await gameCardText(game, user), reply_markup };
-}
-
-async function sendGameCard(ctx: Context, user: ReadyUser, appId: number) {
-  let loading;
-  if (ctx.callbackQuery) {
-    await ctx.deleteMessage();
-    loading = await ctx.reply(TEXTS.loadingGame, { disable_notification: true });
-  }
-
-  let card;
-  try {
-    card = await prepareGameCard(user, appId);
-  } finally {
-    if (loading) await ctx.api.deleteMessage(loading.chat.id, loading.message_id).catch(console.error);
-  }
-  if (!card) return ctx.reply(TEXTS.unavailable);
-  await ctx.replyWithPhoto(card.image, { caption: card.caption, reply_markup: card.reply_markup });
+  await ctx.replyWithPhoto(game.image, { caption: await gameCardText(game, user), reply_markup });
 }
 
 function watchlistMessage(telegramId: number) {
@@ -253,7 +236,9 @@ export function createBot(): Bot {
   bot.callbackQuery(new RegExp(`^${CB.game}(\\d+)$`), async (ctx) => {
     await ctx.answerCallbackQuery();
     const user = getUser(ctx.from.id);
-    if (await ensureSetup(ctx, user)) await sendGameCard(ctx, user as ReadyUser, Number(ctx.match[1]));
+    if (!(await ensureSetup(ctx, user))) return;
+    await ctx.deleteMessage();
+    await sendGameCard(ctx, user as ReadyUser, Number(ctx.match[1]));
   });
 
   bot.callbackQuery(new RegExp(`^${CB.watch}(\\d+)$`), async (ctx) => {

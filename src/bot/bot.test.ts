@@ -24,10 +24,7 @@ const replies: {
 }[] = [];
 bot.api.config.use(async (_, method, payload) => {
   replies.push({ method, ...payload } as typeof replies[number]);
-  const result = method === 'sendMessage' && 'chat_id' in payload
-    ? { message_id: 73, chat: { id: payload.chat_id } }
-    : { username: 'test_bot' };
-  return { ok: true, result: result as never };
+  return { ok: true, result: { username: 'test_bot' } as never };
 });
 await bot.init();
 
@@ -107,13 +104,8 @@ async function selectGame(id: number, appId: number, expectedMethod = 'sendPhoto
     update_id: 2,
     callback_query: { id: '1', from: msg.from, chat_instance: '1', message: msg, data: CB.game + appId },
   });
-  assert.deepEqual(replies.map((r) => r.method), [
-    'answerCallbackQuery', 'deleteMessage', 'sendMessage', 'deleteMessage', expectedMethod,
-  ]);
+  assert.deepEqual(replies.map((r) => r.method), ['answerCallbackQuery', 'deleteMessage', expectedMethod]);
   assert.equal(replies[1]!.message_id, msg.message_id);
-  assert.equal(replies[2]!.text, TEXTS.loadingGame);
-  assert.equal(replies[2]!.reply_markup, undefined);
-  assert.equal(replies[3]!.message_id, 73);
   assert.ok(replies.slice(1).every((r) => r.chat_id === id));
   return replies.at(-1)!;
 }
@@ -153,17 +145,14 @@ test('game selection replaces search buttons with only the applicable watch acti
   assert.equal(unavailable.reply_markup, undefined);
 });
 
-test('game selection shows progress during the Steam request and removes it on failure', async (t) => {
+test('game selection deletes the list before requesting Steam data without a loading message', async (t) => {
   setup(8);
   t.mock.method(globalThis, 'fetch', async () => {
-    assert.equal(replies.at(-1)?.text, TEXTS.loadingGame);
+    assert.equal(replies.at(-1)?.method, 'deleteMessage');
     throw new Error('Steam offline');
   });
   await assert.rejects(selectGame(8, 10), /Steam offline/);
-  assert.deepEqual(replies.map((r) => r.method), [
-    'answerCallbackQuery', 'deleteMessage', 'sendMessage', 'deleteMessage',
-  ]);
-  assert.equal(replies.at(-1)!.message_id, 73);
+  assert.deepEqual(replies.map((r) => r.method), ['answerCallbackQuery', 'deleteMessage']);
 });
 
 test('long edition names leave room for all prices, the link and the alert', async () => {
