@@ -152,20 +152,29 @@ export async function gameCardText(game: GameDetails, user: PriceSettings): Prom
   return lines.join('\n');
 }
 
-async function sendGameCard(ctx: Context, user: ReadyUser, appId: number) {
+async function prepareGameCard(user: ReadyUser, appId: number) {
   const game = await getGameDetails(appId, user.region);
-  if (!game) {
-    await ctx.reply(TEXTS.unavailable);
-    return;
-  }
+  if (!game) return null;
   // Only priced games can go on sale.
   const reply_markup = game.price ? watchKeyboard(appId, isWatching(user.telegram_id, appId)) : undefined;
-  const caption = await gameCardText(game, user);
+  return { image: game.image, caption: await gameCardText(game, user), reply_markup };
+}
+
+async function sendGameCard(ctx: Context, user: ReadyUser, appId: number) {
+  let loading;
   if (ctx.callbackQuery) {
-    await ctx.editMessageMedia({ type: 'photo', media: game.image, caption }, { reply_markup });
-  } else {
-    await ctx.replyWithPhoto(game.image, { caption, reply_markup });
+    await ctx.deleteMessage();
+    loading = await ctx.reply(TEXTS.loadingGame, { disable_notification: true });
   }
+
+  let card;
+  try {
+    card = await prepareGameCard(user, appId);
+  } finally {
+    if (loading) await ctx.api.deleteMessage(loading.chat.id, loading.message_id).catch(console.error);
+  }
+  if (!card) return ctx.reply(TEXTS.unavailable);
+  await ctx.replyWithPhoto(card.image, { caption: card.caption, reply_markup: card.reply_markup });
 }
 
 function watchlistMessage(telegramId: number) {
