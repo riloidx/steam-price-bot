@@ -5,16 +5,25 @@ import { CAPTION_LIMIT, CB, EDITIONS_LIMIT, TEXTS } from '../constants/index.ts'
 // Configure SQLite before importing the bot, which opens the database on load.
 process.env.DB_PATH = ':memory:';
 process.env.BOT_TOKEN = 'test';
-const { addWatch, closeDb, getUser, setUserField } = await import('../db/index.ts');
+const { addWatch, closeDb, getUser, removeWatch, setUserField } = await import('../db/index.ts');
 const { createBot, gameCardText } = await import('./index.ts');
 const { checkWatches } = await import('./watch.ts');
 const { config } = await import('../config/index.ts');
 after(closeDb);
 
 const bot = createBot();
-const replies: { text?: string; caption?: string; chat_id?: number; results?: unknown }[] = [];
-bot.api.config.use(async (_, _method, payload) => {
-  replies.push(payload as typeof replies[number]);
+const replies: {
+  method: string;
+  text?: string;
+  caption?: string;
+  chat_id?: number;
+  message_id?: number;
+  media?: { type: string; media: string; caption?: string };
+  reply_markup?: { inline_keyboard: unknown[][] };
+  results?: unknown;
+}[] = [];
+bot.api.config.use(async (_, method, payload) => {
+  replies.push({ method, ...payload } as typeof replies[number]);
   return { ok: true, result: { username: 'test_bot' } as never };
 });
 await bot.init();
@@ -88,13 +97,15 @@ function mockSteam(input: string | URL | Request) {
   });
 }
 
-async function selectGame(id: number, appId: number) {
-  const msg = message(id, 'many');
+async function selectGame(id: number, appId: number, expectedMethod = 'editMessageMedia') {
+  replies.length = 0;
+  const msg = { ...message(id, TEXTS.pickGame), message_id: 42 };
   await bot.handleUpdate({
     update_id: 2,
     callback_query: { id: '1', from: msg.from, chat_instance: '1', message: msg, data: CB.game + appId },
   });
-  return replies.at(-1)!;
+  assert.deepEqual(replies.map((r) => r.method), ['answerCallbackQuery', expectedMethod]);
+  return replies[1]!;
 }
 
 test('private cards use the same balance independently for every edition', async (t) => {
@@ -105,12 +116,32 @@ test('private cards use the same balance independently for every edition', async
   assert.match(card, /5 000 ₸ \(−20%\)\n≈ 1 000 ₽ по курсу/);
   assert.match(card, /баланса и комиссии 5%: 630 ₽/);
   assert.match(card, /Deluxe — 7 000 ₸ → 1 400 ₽ → 1 050 ₽/);
+  assert.equal(replies.at(-1)!.method, 'sendPhoto');
   assert.equal(await send(2, 'many'), TEXTS.pickGame);
-  assert.equal((await selectGame(2, 10)).caption?.replaceAll('\u00a0', ' '), card);
-  assert.match((await selectGame(2, 11)).caption!, /бесплатно/);
-  assert.match((await selectGame(2, 12)).caption!, /2030/);
-  assert.equal((await selectGame(2, 13)).text, TEXTS.unavailable);
+  const edit = await selectGame(2, 10);
+  assert.equal(edit.chat_id, 2);
+  assert.equal(edit.message_id, 42);
+  assert.equal(edit.media?.type, 'photo');
+  assert.equal(edit.media.media, game.header_image);
+  assert.equal(edit.media.caption?.replaceAll('\u00a0', ' '), card);
+  assert.deepEqual(edit.reply_markup?.inline_keyboard, [[{ text: TEXTS.watch, callback_data: CB.watch + 10 }]]);
   assert.match(await send(2, '/balance'), /2 000 ₸/);
+});
+
+test('game selection replaces search buttons with only the applicable watch action', async (t) => {
+  t.mock.method(globalThis, 'fetch', mockSteam);
+  setup(7);
+  addWatch(7, 10, game.name, game.price_overview.discount_percent);
+  t.after(() => removeWatch(7, 10));
+  const watched = await selectGame(7, 10);
+  assert.deepEqual(watched.reply_markup?.inline_keyboard, [[{ text: TEXTS.unwatch, callback_data: CB.unwatch + 10 }]]);
+  const free = await selectGame(7, 11);
+  assert.match(free.media!.caption!, /бесплатно/);
+  assert.equal(free.reply_markup, undefined);
+  const upcoming = await selectGame(7, 12);
+  assert.match(upcoming.media!.caption!, /2030/);
+  assert.equal(upcoming.reply_markup, undefined);
+  assert.equal((await selectGame(7, 13, 'sendMessage')).text, TEXTS.unavailable);
 });
 
 test('long edition names leave room for all prices, the link and the alert', async () => {

@@ -160,7 +160,12 @@ async function sendGameCard(ctx: Context, user: ReadyUser, appId: number) {
   }
   // Only priced games can go on sale.
   const reply_markup = game.price ? watchKeyboard(appId, isWatching(user.telegram_id, appId)) : undefined;
-  await ctx.replyWithPhoto(game.image, { caption: await gameCardText(game, user), reply_markup });
+  const caption = await gameCardText(game, user);
+  if (ctx.callbackQuery) {
+    await ctx.editMessageMedia({ type: 'photo', media: game.image, caption }, { reply_markup });
+  } else {
+    await ctx.replyWithPhoto(game.image, { caption, reply_markup });
+  }
 }
 
 function watchlistMessage(telegramId: number) {
