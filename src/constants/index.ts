@@ -46,6 +46,7 @@ export const LOG_EVENTS = {
   polling: 'bot.polling',
   shutdown: 'bot.shutdown',
   update: 'bot.update',
+  callback: 'bot.callback',
   reply: 'bot.error_reply',
   watch: 'watch.check',
   notify: 'watch.notify',

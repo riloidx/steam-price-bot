@@ -9,6 +9,12 @@ export interface LogFields {
   retryAfterSeconds?: number;
   durationMs?: number;
   outcome?: string;
+  action?: string;
+  chatType?: string;
+  hasMessage?: boolean;
+  hasInlineMessageId?: boolean;
+  hasData?: boolean;
+  hasFrom?: boolean;
   count?: number;
 }
 

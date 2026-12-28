@@ -110,6 +110,33 @@ async function selectGame(id: number, appId: number, expectedMethod = 'sendPhoto
   return replies.at(-1)!;
 }
 
+test('callback diagnostics distinguish private messages from inline IDs without logging payloads', async (t) => {
+  const id = 987654321;
+  setup(id);
+  t.mock.method(globalThis, 'fetch', mockSteam);
+  const entries: Record<string, unknown>[] = [];
+  t.mock.method(console, 'log', (line: string) => {
+    assert.doesNotMatch(line, /987654321|secret|region:kz|game:10/);
+    const entry = JSON.parse(line);
+    if (entry.event === 'bot.callback') entries.push(entry);
+  });
+  const msg = message(id, 'secret text');
+  const query = { id: 'secret callback', chat_instance: 'secret chat', from: msg.from };
+  for (const [action, data] of [['region', CB.region + 'kz'], ['game', CB.game + 10]] as const) {
+    replies.length = 0;
+    await bot.handleUpdate({ update_id: id, callback_query: { ...query, data, inline_message_id: 'secret inline' } });
+    assert.equal(replies.length, 0);
+    await bot.handleUpdate({ update_id: id, callback_query: { ...query, data, message: msg } });
+    assert.equal(replies[0]?.method, 'answerCallbackQuery');
+    assert.deepEqual(entries.splice(0).map((e) => [e.action, e.hasMessage, e.hasInlineMessageId, e.chatType, e.outcome]), [
+      [action, false, true, 'none', 'filtered'],
+      [action, true, false, 'private', 'forwarded'],
+    ]);
+  }
+  await bot.handleUpdate({ update_id: id, callback_query: { ...query, data: 'secret data', message: msg } });
+  assert.deepEqual(entries.map((e) => [e.action, e.outcome]), [['unknown', 'forwarded'], ['unknown', 'unmatched']]);
+});
+
 test('private cards use the same balance independently for every edition', async (t) => {
   t.mock.method(globalThis, 'fetch', mockSteam);
   setup(2);

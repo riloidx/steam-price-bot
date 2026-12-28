@@ -26,7 +26,7 @@ import {
   setUserField,
   type User,
 } from '../db/index.ts';
-import { logError } from '../log/index.ts';
+import { log, logError } from '../log/index.ts';
 import { getRate } from '../rates/index.ts';
 import { type GameDetails, getGameDetails, searchGames } from '../steam/index.ts';
 import { convert, formatMoney, parseAmount, parseBalanceCents, switchLayout } from '../utils/index.ts';
@@ -170,12 +170,32 @@ function watchlistMessage(telegramId: number) {
   return { text: TEXTS.watchlist, reply_markup: kb };
 }
 
+function logCallback(ctx: Context, outcome: 'filtered' | 'forwarded' | 'unmatched') {
+  const query = ctx.callbackQuery!;
+  // Only log a known button name, never the callback data or Telegram IDs.
+  const action = Object.entries(CB).find(([, prefix]) => query.data?.startsWith(prefix))?.[0];
+  log({
+    event: LOG_EVENTS.callback,
+    outcome,
+    action: action ?? 'unknown',
+    chatType: ctx.chat?.type ?? 'none',
+    hasMessage: Boolean(query.message),
+    hasInlineMessageId: Boolean(query.inline_message_id),
+    hasData: query.data !== undefined,
+    hasFrom: Boolean(ctx.from),
+  });
+}
+
 export function createBot(): Bot {
   const bot = new Bot(config.botToken);
 
   // Private chats and inline queries only: in groups every message would trigger onboarding.
   // Handlers also rely on ctx.from.
-  bot.use((ctx, next) => (ctx.from && (ctx.inlineQuery || ctx.chat?.type === 'private') ? next() : undefined));
+  bot.use((ctx, next) => {
+    const allowed = ctx.from && (ctx.inlineQuery || ctx.chat?.type === 'private');
+    if (ctx.callbackQuery) logCallback(ctx, allowed ? 'forwarded' : 'filtered');
+    if (allowed) return next();
+  });
 
   bot.command('start', async (ctx) => {
     await ctx.reply(TEXTS.greet);
@@ -266,6 +286,8 @@ export function createBot(): Bot {
       await ctx.editMessageText(text, { reply_markup });
     }
   });
+
+  bot.on('callback_query', (ctx) => logCallback(ctx, 'unmatched'));
 
   bot.on('inline_query', async (ctx) => {
     const query = ctx.inlineQuery.query.trim();
