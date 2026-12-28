@@ -37,6 +37,26 @@ export const WATCH_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const WATCH_REQUEST_DELAY_MS = 1_500;
 export const INLINE_CACHE_SECONDS = 300;
 
+export const LOG_EVENTS = {
+  search: 'steam.storesearch',
+  details: 'steam.appdetails',
+  rates: 'rates.fetch',
+  missingRate: 'rates.missing',
+  started: 'bot.started',
+  polling: 'bot.polling',
+  shutdown: 'bot.shutdown',
+  update: 'bot.update',
+  reply: 'bot.error_reply',
+  watch: 'watch.check',
+  notify: 'watch.notify',
+} as const;
+
+export const LOG_ERROR_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+  'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_SQLITE_ERROR',
+]);
+
 // Callback-data prefixes, payload follows the prefix.
 export const CB = {
   region: 'region:',

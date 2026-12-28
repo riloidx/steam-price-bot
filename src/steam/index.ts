@@ -1,5 +1,6 @@
 import { config } from '../config/index.ts';
-import { SEARCH_LIMIT, STEAM_LANGUAGE } from '../constants/index.ts';
+import { LOG_EVENTS, SEARCH_LIMIT, STEAM_LANGUAGE } from '../constants/index.ts';
+import { log } from '../log/index.ts';
 import { editionName, getJson } from '../utils/index.ts';
 
 export interface SearchItem {
@@ -55,8 +56,13 @@ interface AppDetailsResponse {
 
 export async function searchGames(term: string, region: string): Promise<SearchItem[]> {
   const params = new URLSearchParams({ term, cc: region, l: STEAM_LANGUAGE });
-  const res = await getJson<{ items?: StoreSearchItem[] }>(`${config.urls.steamSearch}?${params}`);
-  return (res.items ?? []).slice(0, SEARCH_LIMIT).map(({ id, name, tiny_image, price }) => ({
+  const { data, meta } = await getJson<{ items?: StoreSearchItem[] }>(
+    `${config.urls.steamSearch}?${params}`, { event: LOG_EVENTS.search, region },
+  );
+  const items = data.items;
+  if (!Array.isArray(items)) log({ ...meta, outcome: 'missing_items' });
+  else log({ ...meta, outcome: items.length ? 'ok' : 'empty', count: items.length });
+  return (items ?? []).slice(0, SEARCH_LIMIT).map(({ id, name, tiny_image, price }) => ({
     id,
     name,
     image: tiny_image,
@@ -67,13 +73,23 @@ export async function searchGames(term: string, region: string): Promise<SearchI
 // Returns null when the app is not sold in this region.
 export async function getGameDetails(appId: number, region: string): Promise<GameDetails | null> {
   const params = new URLSearchParams({ appids: String(appId), cc: region, l: STEAM_LANGUAGE });
-  const res = await getJson<AppDetailsResponse>(`${config.urls.steamAppDetails}?${params}`);
-  const data = res[appId]?.data;
-  if (!res[appId]?.success || !data) return null;
+  const { data: res, meta } = await getJson<AppDetailsResponse>(
+    `${config.urls.steamAppDetails}?${params}`, { event: LOG_EVENTS.details, region },
+  );
+  const app = res[appId];
+  const data = app?.data;
+  if (!app?.success || !data) {
+    log({ ...meta, outcome: app?.success === false ? 'success_false' : 'missing_data' });
+    return null;
+  }
 
   const po = data.price_overview;
   const comingSoon = data.release_date?.coming_soon ?? false;
-  if (!data.is_free && !po && !comingSoon) return null;
+  if (!data.is_free && !po && !comingSoon) {
+    log({ ...meta, outcome: 'missing_price' });
+    return null;
+  }
+  log({ ...meta, outcome: po ? 'priced' : comingSoon ? 'coming_soon' : 'free' });
 
   return {
     id: appId,

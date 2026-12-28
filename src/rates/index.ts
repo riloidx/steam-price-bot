@@ -1,5 +1,6 @@
 import { config } from '../config/index.ts';
-import { RATES_CACHE_TTL_MS } from '../constants/index.ts';
+import { LOG_EVENTS, RATES_CACHE_TTL_MS } from '../constants/index.ts';
+import { log } from '../log/index.ts';
 import { getJson } from '../utils/index.ts';
 
 // base currency → { rates: { target: rate }, fetchedAt }
@@ -7,10 +8,13 @@ const cache = new Map<string, { rates: Record<string, number>; fetchedAt: number
 
 async function fetchRates(base: string): Promise<Record<string, number>> {
   let lastError: unknown;
-  for (const url of config.urls.rates) {
+  for (const [index, url] of config.urls.rates.entries()) {
     try {
-      const res = await getJson<Record<string, unknown>>(`${url}${base}.json`);
-      return res[base] as Record<string, number>;
+      const { data, meta } = await getJson<Record<string, unknown>>(`${url}${base}.json`, {
+        event: LOG_EVENTS.rates, source: index === 0 ? 'primary' : 'mirror',
+      });
+      log({ ...meta, outcome: data[base] ? 'ok' : 'missing_base' });
+      return data[base] as Record<string, number>;
     } catch (error) {
       lastError = error;
     }
@@ -28,6 +32,9 @@ export async function getRate(from: string, to: string): Promise<number> {
     cache.set(base, entry);
   }
   const rate = entry.rates[to.toLowerCase()];
-  if (!rate) throw new Error(`No rate ${from}→${to}`);
+  if (!rate) {
+    log({ event: LOG_EVENTS.missingRate });
+    throw new Error(`No rate ${from}→${to}`);
+  }
   return rate;
 }

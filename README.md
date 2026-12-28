@@ -104,6 +104,7 @@ src/
   config/        env and external URLs
   constants/     regions, currencies, texts, limits
   db/            SQLite users, balances and watches tables
+  log/           structured diagnostics
   rates/         exchange rates with cache
   steam/         Steam search and app details
   utils/         pure helpers + tests

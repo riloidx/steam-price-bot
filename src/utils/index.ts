@@ -1,10 +1,29 @@
 // Pure helpers, no config/env imports so they stay testable.
 import { CURRENCY_SYMBOLS, FETCH_TIMEOUT_MS, LAYOUT_EN, LAYOUT_RU } from '../constants/index.ts';
+import { logError, type LogFields } from '../log/index.ts';
 
-export async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  return (await res.json()) as T;
+export async function getJson<T>(url: string, request: LogFields) {
+  const start = performance.now();
+  const meta = { ...request };
+  const durationMs = () => Math.round(performance.now() - start);
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    meta.status = res.status;
+    if (!res.ok) {
+      const retryAfter = res.headers.get('retry-after');
+      if (retryAfter && /^\d+$/.test(retryAfter)) meta.retryAfterSeconds = Number(retryAfter);
+      throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    }
+    const data = await res.json() as T;
+    if (data === null) {
+      meta.outcome = 'null_response';
+      throw new TypeError('Expected a JSON object');
+    }
+    return { data, meta: { ...meta, durationMs: durationMs() } };
+  } catch (error) {
+    logError({ ...meta, durationMs: durationMs() }, error);
+    throw error;
+  }
 }
 
 export function convert(amount: number, rate: number, feePercent: number, balanceCents = 0) {
