@@ -9,6 +9,7 @@ import {
   FEE_PRESETS,
   HOME_CURRENCIES,
   KEYBOARD_COLUMNS,
+  LOG_EVENTS,
   MAX_FEE_PERCENT,
   REGIONS,
   type RegionCode,
@@ -25,6 +26,7 @@ import {
   setUserField,
   type User,
 } from '../db/index.ts';
+import { logError } from '../log/index.ts';
 import { getRate } from '../rates/index.ts';
 import { type GameDetails, getGameDetails, searchGames } from '../steam/index.ts';
 import { convert, formatMoney, parseAmount, parseBalanceCents, switchLayout } from '../utils/index.ts';
@@ -325,8 +327,8 @@ export function createBot(): Bot {
   });
 
   bot.catch(async ({ ctx, error }) => {
-    console.error(`Update ${ctx.update.update_id} failed:`, error);
-    await ctx.reply(TEXTS.error).catch(() => {});
+    logError({ event: LOG_EVENTS.update }, error);
+    await ctx.reply(TEXTS.error).catch((err) => logError({ event: LOG_EVENTS.reply }, err));
   });
 
   return bot;
